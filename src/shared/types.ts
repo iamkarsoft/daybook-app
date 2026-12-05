@@ -77,6 +77,8 @@ export interface Rpc {
   'panel.close': () => void
   'app.show': (taskId: string | null) => void
   'app.quick': () => void
-  'app.info': () => { hotkey: string; hotkeyOk: boolean; dir: string }
+  'app.info': () => { hotkey: string; accelerator: string; hotkeyOk: boolean; dir: string }
+  /** '' turns quick add from anywhere off. */
+  'hotkey.set': (accelerator: string) => { hotkey: string; accelerator: string; hotkeyOk: boolean; taken: boolean }
 }
 export type PushEvent = { t: 'ops'; ops: Op[] } | { t: 'timer'; timer: Timer } | { t: 'menu'; a: string } | { t: 'open'; id: string } | { t: 'quick' } | { t: 'panel' } | { t: 'gh'; status: GhStatus } | { t: 'tick' }

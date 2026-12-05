@@ -6,9 +6,12 @@ import { byDate, completeOps, reminderTimes, uid } from '../shared/tasks.ts'
 import { IDLE, type Op, type PushEvent, type Rpc, type Task, type Timer } from '../shared/types.ts'
 import { Cloud } from './cloud.ts'
 import { Db } from './db.ts'
+import { opsForLink, parseLink, pullTickets, reportToWorkJournal, SCHEME, taskIdFor, ticketsToPull } from './worklink.ts'
 
 if (process.env.DAYBOOK_DATA) app.setPath('userData', process.env.DAYBOOK_DATA)
-const HOTKEY = 'Control+Alt+Space'
+import { DEFAULT_HOTKEY, showHotkey, validHotkey } from '../shared/hotkey.ts'
+let hotkey = DEFAULT_HOTKEY
+let trayMenu: Menu | null = null
 let db: Db, cloud: Cloud, win: BrowserWindow | null = null, quick: BrowserWindow | null = null, panel: BrowserWindow | null = null, tray: Tray | null = null
 let quitting = false, hotkeyOk = false
 let timer: Timer = IDLE
@@ -151,7 +154,15 @@ function runMenu(a: string) {
 type Handlers = { [K in keyof Rpc]: (e: Electron.IpcMainInvokeEvent, ...a: Parameters<Rpc[K]>) => ReturnType<Rpc[K]> | Promise<ReturnType<Rpc[K]>> }
 const handlers: Handlers = {
   load: () => ({ data: db.load(), timer }),
-  apply: (e, ops) => commit(ops, e.sender),
+  apply: (e, ops) => {
+    // Snapshot tasks that mirror Work Journal todos, so only real changes are reported back.
+    const before = new Map<string, Task | null>()
+    for (const op of ops) if (op.kind === 'task') for (const id of [...(op.put ?? []).map((t) => t.id), ...(op.del ?? [])]) if (id.startsWith('wj-')) before.set(id, db.task(id))
+    const tickets = ticketsToPull(ops, (id) => !!db.task(id))
+    commit(ops, e.sender)
+    if (before.size) reportToWorkJournal(ops, (id) => before.get(id) ?? null)
+    if (tickets.length) pullTickets(tickets)
+  },
   'timer.start': (_, taskId, title) => { logFocus(); begin('focus', db.settings().focusMin, { taskId, title }) },
   'timer.break': () => startBreak(),
   'timer.pause': () => { if (timer.endsAt) setTimer({ ...timer, left: Math.max(0, timer.endsAt - Date.now()), endsAt: null }) },
@@ -192,7 +203,8 @@ const handlers: Handlers = {
   'panel.close': () => panel?.hide(),
   'app.show': (_, id) => { panel?.hide(); openTask(id) },
   'app.quick': () => { panel?.hide(); showQuick() },
-  'app.info': () => ({ hotkey: '⌃⌥Space', hotkeyOk, dir: app.getPath('userData') }),
+  'app.info': () => ({ hotkey: showHotkey(hotkey), accelerator: hotkey, hotkeyOk, dir: app.getPath('userData') }),
+  'hotkey.set': (_, acc) => setHotkey(acc),
 }
 ipcMain.handle('rpc', async (e, m: keyof Rpc, args: unknown[]) => {
   const ours = [win, quick, panel].some((w) => w && e.senderFrame === w.webContents.mainFrame)
@@ -225,6 +237,38 @@ function trayIcon() {
   return i
 }
 
+// ── Links from Work Journal (see worklink.ts) ─────────────────────────
+const pendingLinks: string[] = []
+function openLink(raw: string) {
+  if (!db) { pendingLinks.push(raw); return }
+  const req = parseLink(raw)
+  if (!req) return
+  try {
+    const ops = opsForLink(req, db.task(taskIdFor(req.todoId)), db.load().list)
+    // The ticket number typed here is replaced by the task Work Journal sent back.
+    if (req.kind === 'task' && req.replace && !req.replace.startsWith('wj-') && db.task(req.replace)) ops.push({ kind: 'task', del: [req.replace] })
+    if (ops.length) commit(ops)
+  } catch (e) { console.error('Work Journal link failed', e) }
+}
+app.on('open-url', (e, url) => { e.preventDefault(); openLink(url) })
+
+// ── Quick add shortcut (Settings) ─────────────────────────────────────
+// Kept per Mac in kv, so a backup restored on another Mac doesn't carry it.
+const makeTrayMenu = () => Menu.buildFromTemplate([{ label: 'Open Daybook', click: show }, { label: 'Quick Add', ...(hotkey ? { accelerator: hotkey } : {}), click: showQuick }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }])
+/** Swaps the global shortcut. A combo another app holds is refused and the old one is kept. '' turns it off. */
+function setHotkey(acc: unknown) {
+  if (!validHotkey(acc)) throw new Error('That shortcut can’t be used.')
+  const prev = hotkey
+  if (acc === prev && (hotkeyOk || !acc)) return { hotkey: showHotkey(hotkey), accelerator: hotkey, hotkeyOk, taken: false }
+  if (prev && hotkeyOk) globalShortcut.unregister(prev)
+  const ok = acc ? globalShortcut.register(acc, showQuick) : false
+  let taken = false
+  if (acc && !ok) { taken = true; hotkeyOk = prev ? globalShortcut.register(prev, showQuick) : false }
+  else { hotkey = acc; hotkeyOk = ok; db.kvSet('hotkey', acc) }
+  trayMenu = makeTrayMenu()
+  return { hotkey: showHotkey(hotkey), accelerator: hotkey, hotkeyOk, taken }
+}
+
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', show)
@@ -236,16 +280,19 @@ else {
     try { db = new Db(app.getPath('userData')); db.load() }
     catch (e: any) { dialog.showErrorBox('Daybook could not open its data', `${e.message}\n\nNothing was changed. Daily copies are in:\n${join(app.getPath('userData'), 'backups')}`); app.exit(1); return }
     cloud = new Cloud(db, (status) => push({ t: 'gh', status }))
+    if (app.isPackaged && !process.env.DAYBOOK_DATA) app.setAsDefaultProtocolClient(SCHEME)
+    for (const l of pendingLinks.splice(0)) openLink(l)
     buildMenu(); show()
-    hotkeyOk = globalShortcut.register(HOTKEY, showQuick)
+    hotkey = db.kv('hotkey') ?? DEFAULT_HOTKEY
+    hotkeyOk = hotkey ? globalShortcut.register(hotkey, showQuick) : false
     tray = new Tray(trayIcon())
     if (process.env.DAYBOOK_DATA) (globalThis as any).daybookTray = tray // lets the tests click it
     refreshTray()
-const trayMenu = Menu.buildFromTemplate([{ label: 'Open Daybook', click: show }, { label: 'Quick Add', accelerator: HOTKEY, click: showQuick }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }])
+    trayMenu = makeTrayMenu()
     createPanel()
     tray.setIgnoreDoubleClickEvents(true)
-    tray.on('click', (e) => (e.ctrlKey ? tray!.popUpContextMenu(trayMenu) : togglePanel()))
-    tray.on('right-click', () => tray!.popUpContextMenu(trayMenu))
+    tray.on('click', (e) => (e.ctrlKey ? tray!.popUpContextMenu(trayMenu!) : togglePanel()))
+    tray.on('right-click', () => tray!.popUpContextMenu(trayMenu!))
     let last = '', day = ''
     const tick = () => {
       checkTimer()

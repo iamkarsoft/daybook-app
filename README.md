@@ -24,7 +24,7 @@ This builds a production copy, packages it as `Daybook.app` and puts it in `/App
 
 `Call Ama friday 3pm every week #family !high ~Personal remind 30 min`
 
-Dates, times, repeats, `#tag`, `!high/medium/low` and `~List` are read from what you type and shown as chips. Click a chip to keep it as plain text. ⌃⌥Space opens quick add from any app.
+Dates, times, repeats, `#tag`, `!high/medium/low` and `~List` are read from what you type and shown as chips. Click a chip to keep it as plain text. ⌃⌥Space opens quick add from any app; change or turn it off in Settings > Keyboard shortcut.
 
 ## Menu bar
 

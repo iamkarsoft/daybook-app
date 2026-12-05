@@ -12,6 +12,7 @@ import { clock, Focus, useLeft } from './Focus.tsx'
 import { Habits } from './Habits.tsx'
 import { ListView, Matrix, Search } from './Lists.tsx'
 import { ask, boot, call, COLORS, fail, go, listsOf, menuHandlers, move, mutate, newId, open, patch, reschedule, saveSettings, settingsOf, tasksOf, toast, toggle, trash, undo, useStore, type View } from './store.ts'
+import { DEFAULT_HOTKEY, hotkeyFromEvent, showHotkey } from '../shared/hotkey.ts'
 import { Ask, Icon, Modal, Toast, useDrop } from './ui.tsx'
 
 const SMART: [View['t'], string, string][] = [['today', 'Today', 'sun'], ['week', 'Next 7 Days', 'week'], ['inbox', 'Inbox', 'inbox'], ['all', 'All Tasks', 'all']]
@@ -78,8 +79,33 @@ function Sidebar({ v }: { v: View }) {
     {timer.phase !== 'idle' && <button className={`mini ph-${timer.phase}`} onClick={() => go({ t: 'focus' })}><b>{clock(left)}</b><span>{timer.phase === 'break' ? 'Break' : timer.title || 'Focusing'}</span></button>}
     <button className="nav" onClick={() => useStore.setState({ settings: true })}><Icon n="gear" /><span>Settings</span>{gh?.error && <small className="warn" title={gh.error}>Check backup</small>}</button></nav>
 }
+// Click, then press a combo: the global shortcut that opens quick add from any app.
+function HotkeyField({ info, onChange }: { info: { hotkey: string; accelerator: string; hotkeyOk: boolean } | null; onChange(x: { hotkey: string; accelerator: string; hotkeyOk: boolean }): void }) {
+  const [recording, setRecording] = useState(false)
+  const save = (acc: string) => call('hotkey.set', acc).then((r) => {
+    onChange(r)
+    if (r.taken) toast(`${showHotkey(acc)} is used by another app. Kept ${r.hotkey || 'no shortcut'}.`)
+  }, fail)
+  useEffect(() => {
+    if (!recording) return
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault(); e.stopPropagation()
+      if (e.key === 'Escape') { setRecording(false); return }
+      const acc = hotkeyFromEvent(e)
+      if (!acc) return // only modifiers so far
+      setRecording(false); void save(acc)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [recording])
+  const status = !info ? '' : !info.accelerator ? 'Off.' : info.hotkeyOk ? 'Press it anywhere on your Mac to open quick add — the same as Quick Add in the menu bar icon.' : `${info.hotkey} is taken by another app, so quick add from anywhere is off. Record another.`
+  return <div className="hotkey"><span><b>Keyboard shortcut</b><small className={info && info.accelerator && !info.hotkeyOk ? 'warn' : 'muted'}>{status}</small></span>
+    <button className={`rec${recording ? ' on' : ''}`} onClick={() => setRecording(true)} onBlur={() => setRecording(false)}>{recording ? 'Press keys… (Esc)' : info?.accelerator ? info.hotkey : 'Click to record'}</button>
+    {info?.accelerator ? <button onClick={() => void save('')}>Clear</button> : <button onClick={() => void save(DEFAULT_HOTKEY)} title={showHotkey(DEFAULT_HOTKEY)}>Default</button>}</div>
+}
+
 function SettingsDialog() {
-  const data = useStore((s) => s.data), s = settingsOf(data), close = () => useStore.setState({ settings: false }), [login, setLogin] = useState(false), [info, setInfo] = useState<{ hotkey: string; hotkeyOk: boolean; dir: string } | null>(null)
+  const data = useStore((s) => s.data), s = settingsOf(data), close = () => useStore.setState({ settings: false }), [login, setLogin] = useState(false), [info, setInfo] = useState<{ hotkey: string; accelerator: string; hotkeyOk: boolean; dir: string } | null>(null)
   useEffect(() => { call('login.get').then(setLogin, () => {}); call('app.info').then(setInfo, () => {}) }, [])
   const gh = useStore((x) => x.gh), [ghOpen, setGhOpen] = useState(false)
   const num = (k: 'focusMin' | 'shortMin' | 'longMin', l: string) => <label>{l}<input type="number" min={1} max={180} value={s[k]} onChange={(e) => saveSettings({ [k]: Math.max(1, Math.min(180, Math.trunc(Number(e.target.value)) || 1)) })} /></label>
@@ -105,7 +131,8 @@ function SettingsDialog() {
     <label>Distraction penalty to suggest, in minutes<input type="number" min={0} max={120} value={s.penaltyMin} onChange={(e) => saveSettings({ penaltyMin: Math.max(0, Math.min(120, Math.trunc(Number(e.target.value)) || 0)) })} /></label>
     <label>Menu bar shows<select value={s.menuBar} onChange={(e) => saveSettings({ menuBar: e.target.value as 'count' })}><option value="count">How many tasks are due</option><option value="next">Next task with a time</option><option value="icon">Icon only</option></select></label>
     <div className="ghrepo"><span><b>GitHub backup</b><small className={gh?.error ? 'warn' : 'muted'}>{!gh?.repo ? 'Off' : gh.error || `${gh.repo}. ${gh.lastOk ? `Backed up ${ago(gh.lastOk)}` : 'Not backed up yet'}`}</small></span><button onClick={() => setGhOpen(true)}>{gh?.repo ? 'Options…' : 'Set Up…'}</button></div>
+    <HotkeyField info={info} onChange={(x) => setInfo((i) => (i ? { ...i, ...x } : i))} />
     <label className="inline"><input type="checkbox" checked={login} onChange={(e) => { const on = e.target.checked; call('login.set', on).then(() => setLogin(on), fail) }} /> Open at login, so reminders always fire</label>
-    <p className="muted">{info && (info.hotkeyOk ? `Quick add from anywhere: ${info.hotkey}.` : `${info.hotkey} is taken by another app, so quick add from anywhere is off.`)} Closing the window keeps Daybook in the menu bar. {info && `Data and 14 daily backups are in ${info.dir}.`}</p>
+    <p className="muted">Closing the window keeps Daybook in the menu bar. {info && `Data and 14 daily backups are in ${info.dir}.`}</p>
     <div className="actions"><button onClick={doImport}>Import…</button><button onClick={() => call('backup.export').then((p) => { if (p) toast(`Saved ${p.split('/').pop()}`) }, fail)}>Export Backup…</button><span className="grow" /><button className="primary" onClick={close}>Done</button></div></div></Modal>
 }

@@ -114,3 +114,50 @@ test('distraction analytics', () => {
   assert.deepEqual(st.byTask, [['Write', 3]]); assert.deepEqual(themes(ds), [['email', 2], ['slack', 2]])
   assert.equal(stats(ds, focus, '2026-11-25', 30).total, 4)
 })
+
+// ── Work Journal links ──
+import { opsForLink, parseLink, ticketsToPull, WJ_LIST } from '../src/main/worklink.ts'
+import type { Task } from '../src/shared/types.ts'
+
+test('a Work Journal link adds a task to the Work Journal list, then updates it in place', () => {
+  const req = parseLink('daybook://task?id=abc&title=Ship%20it&due=2026-12-05&priority=3&status=open')!
+  assert.deepEqual(req, { kind: 'task', todoId: 'abc', title: 'Ship it', due: '2026-12-05', priority: 3, status: 'open', notes: '', replace: null })
+  const first = opsForLink(req, null, [], 1000)
+  assert.equal(first.length, 2)
+  assert.equal(first[0].kind, 'list')
+  const task = (first[1] as any).put[0]
+  assert.equal(task.id, 'wj-abc')
+  assert.equal(task.listId, WJ_LIST)
+  assert.deepEqual(opsForLink(req, task, [{ id: WJ_LIST } as any], 2000), [], 'no change, no ops')
+  const done = opsForLink({ ...req, status: 'done' }, task, [{ id: WJ_LIST } as any], 3000)
+  assert.equal((done[0] as any).put[0].status, 'done')
+  assert.equal((done[0] as any).put[0].completedAt, 3000)
+  assert.deepEqual(opsForLink(parseLink('daybook://remove?id=abc')!, task, [], 4000)[0], { kind: 'task', put: [{ ...task, deletedAt: 4000 }] })
+})
+
+test('Work Journal links that are malformed or already finished do nothing', () => {
+  assert.equal(parseLink('daybook://task'), null)
+  assert.equal(parseLink('standup://add?text=x'), null)
+  assert.deepEqual(opsForLink(parseLink('daybook://task?id=x&status=done')!, null, [{ id: WJ_LIST } as any]), [])
+})
+
+test('a new task that is only a Linear ticket number is sent to Work Journal', () => {
+  const t = (title: string, x: Partial<Task> = {}) => newTask({ title, ...x })
+  const a = t('BAN-126'), b = t('Buy milk'), c = t('https://linear.app/acme/issue/BAN-7/fix'), d = t('ban-1'), e = t('BAN-9', { id: 'wj-x' })
+  const got = ticketsToPull([{ kind: 'task', put: [a, b, c, d, e] }], () => false)
+  assert.deepEqual(got.map((x) => x.ref), ['BAN-126', 'https://linear.app/acme/issue/BAN-7/fix'])
+  assert.deepEqual(ticketsToPull([{ kind: 'task', put: [a] }], () => true), [], 'editing an existing task does not pull')
+  assert.equal(parseLink(`daybook://task?id=linear-1&title=x&replace=${a.id}`)!.kind === 'task' && (parseLink(`daybook://task?id=linear-1&title=x&replace=${a.id}`) as any).replace, a.id)
+})
+
+test('recording a quick add shortcut', async () => {
+  const { hotkeyFromEvent, showHotkey, validHotkey } = await import('../src/shared/hotkey.ts')
+  const k = (x: Record<string, unknown>) => hotkeyFromEvent({ key: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...x } as any)
+  assert.equal(k({ key: 'å', code: 'KeyA', metaKey: true, ctrlKey: true, altKey: true }), 'Command+Control+Alt+A', '⌥ letters come from the key, not the character')
+  assert.equal(k({ key: ' ', code: 'Space', ctrlKey: true, altKey: true }), 'Control+Alt+Space')
+  assert.equal(k({ key: 'Alt', code: 'AltLeft', altKey: true }), null, 'modifiers only')
+  assert.equal(k({ key: 'a', code: 'KeyA' }), null, 'needs a modifier')
+  assert.equal(k({ key: 'A', code: 'KeyA', shiftKey: true }), null, 'Shift alone is not enough')
+  assert.equal(showHotkey('Command+Control+Alt+A'), '⌘⌃⌥A')
+  assert.ok(validHotkey('') && validHotkey('Control+Alt+Space') && !validHotkey('rm -rf') && !validHotkey('A'))
+})
